@@ -20,6 +20,7 @@ import { usePersonMasker } from '../hooks/usePersonMasker';
 import { useSharedState } from '../hooks/useSharedState';
 import { useStripExport } from '../hooks/useStripExport';
 import { useToast } from '../hooks/useToast';
+import { loadIceServers } from '../services/ldrConnection';
 import { buildCSSFilter } from '../utils/canvas';
 import type { BackdropId } from '../utils/backdrops';
 import { captureLayer, DuoShot, LayerData, renderShot } from '../utils/duoScene';
@@ -98,7 +99,7 @@ export function LdrPage() {
 
   const handleMessageRef = useRef<(message: BoothMessage) => void>(() => {});
   const room = useLdrRoom<BoothMessage>(useCallback((m) => handleMessageRef.current(m), []));
-  const { status, role, send, remoteStream, replaceStream } = room;
+  const { status, role, send, remoteStream, videoFailed, replaceStream } = room;
   const isHost = role === 'host';
   const connected = status === 'connected';
 
@@ -296,7 +297,16 @@ export function LdrPage() {
   }, [camera.stream, micOn, replaceStream]);
 
   useEffect(() => {
-    if (audioRef.current) audioRef.current.srcObject = remoteStream;
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.srcObject = remoteStream;
+    if (!remoteStream) return;
+    // Phones may refuse to start sound until the page is touched
+    const play = () => { audio.play().then(stopTrying, () => {}); };
+    const stopTrying = () => document.removeEventListener('click', play);
+    document.addEventListener('click', play);
+    play();
+    return stopTrying;
   }, [remoteStream]);
 
   const { stopStream } = camera;
@@ -309,7 +319,7 @@ export function LdrPage() {
   // ── Actions ───────────────────────────────────────────────────────────
   const openCamera = async (then: (stream: MediaStream) => void) => {
     setStarting(true);
-    const stream = await camera.startCamera(null, 'user');
+    const [stream] = await Promise.all([camera.startCamera(null, 'user'), loadIceServers()]);
     setStarting(false);
     if (stream) then(stream);
   };
@@ -483,6 +493,12 @@ export function LdrPage() {
         )}
         <button className="btn-ghost" onClick={leave}><LogOut size={13} /> Leave</button>
       </div>
+
+      {connected && videoFailed && !remoteStream && (
+        <p className="ldr-note ldr-video-trouble" role="alert">
+          Your video and sound can't get through yet. Still trying. If it doesn't come back, one of you can switch between Wi-Fi and mobile data.
+        </p>
+      )}
 
       <div className="booth-step-body" style={{ flex: 1, overflow: 'auto', padding: '1rem', display: 'flex', flexDirection: 'column' }}>
         {step === 'layout' && (

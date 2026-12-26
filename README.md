@@ -55,7 +55,7 @@ A Korean-style web photobooth studio. Capture, customize, and print your moments
 
 ### LDR Booth
 
-Works without the backend. Partners are introduced by the free public PeerJS server, then video and photos go directly between their browsers (or through a relay when a network blocks that). To use your own servers, see the `VITE_PEER_*` and `VITE_ICE_SERVERS` settings in `frontend/.env.example`. The site must be served over HTTPS for the camera to work.
+Works without the backend. Partners are introduced by the free public PeerJS server, then video and photos go directly between their browsers (or through a relay when a network blocks that, which needs `VITE_ICE_SERVERS_URL` to be set). To use your own servers, see the `VITE_PEER_*` and `VITE_ICE_SERVERS*` settings in `frontend/.env.example`. The site must be served over HTTPS for the camera to work.
 
 ## 📁 Project Structure
 

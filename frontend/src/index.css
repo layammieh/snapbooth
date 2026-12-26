@@ -628,6 +628,7 @@ button:disabled { cursor: not-allowed; }
 .ldr-mic-choice { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.875rem; cursor: pointer; }
 .ldr-mic-choice input { accent-color: var(--dusty-rose); }
 .ldr-note { margin: 0; text-align: center; font-size: 0.8rem; color: var(--warm-gray); display: flex; align-items: center; justify-content: center; gap: 0.4rem; }
+.ldr-video-trouble { padding: 0.5rem 1rem; background: #fff1d6; color: var(--brown); }
 .ldr-alert { background: #fdeaea; color: #8a3b3b; border: 1px solid #f3c9c9; border-radius: 12px; padding: 0.75rem 1rem; font-size: 0.875rem; max-width: 560px; }
 
 .ldr-status {

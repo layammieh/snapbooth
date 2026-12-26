@@ -8,6 +8,9 @@ export type LdrStatus = 'idle' | 'connecting' | 'waiting' | 'connected' | 'partn
 const PING_MS = 3000;
 const SILENCE_LIMIT_MS = 15000;
 const JOIN_TIMEOUT_MS = 25000;
+const REDIAL_MS = 2000;
+// Browsers can take over half a minute to admit that a call has no route
+const CALL_TIMEOUT_MS = 12000;
 
 type ControlMessage = { t: '~ping' } | { t: '~bye' } | { t: '~full' };
 
@@ -21,6 +24,9 @@ export function useLdrRoom<M extends { t: string }>(onMessage: (message: M) => v
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+
+  // The data line can work while the video call does not
+  const [videoFailed, setVideoFailed] = useState(false);
 
   const peerRef = useRef<Peer | null>(null);
   const connRef = useRef<DataConnection | null>(null);
@@ -43,6 +49,7 @@ export function useLdrRoom<M extends { t: string }>(onMessage: (message: M) => v
     conn?.close();
     call?.close();
     setRemoteStream(null);
+    setVideoFailed(false);
   }, []);
 
   const teardown = useCallback(() => {
@@ -67,11 +74,39 @@ export function useLdrRoom<M extends { t: string }>(onMessage: (message: M) => v
     setStatus('partner-left');
   }, [dropPartner]);
 
-  const attachCall = useCallback((call: MediaConnection) => {
-    callRef.current?.close();
+  // `redial` is given on the side that places the calls
+  const attachCall = useCallback((call: MediaConnection, redial?: () => void) => {
+    const previous = callRef.current;
     callRef.current = call;
-    call.on('stream', (stream) => {
-      if (callRef.current === call) setRemoteStream(stream);
+    previous?.close();
+    let stream: MediaStream | null = null;
+    // The stream object exists before any picture can arrive, so wait for the
+    // route to work before showing it
+    const showWhenLive = () => {
+      const state = call.peerConnection?.iceConnectionState;
+      if (callRef.current !== call || !stream || (state !== 'connected' && state !== 'completed')) return;
+      clearTimeout(timer);
+      setRemoteStream(stream);
+      setVideoFailed(false);
+    };
+    const timer = setTimeout(() => {
+      if (callRef.current !== call) return;
+      setVideoFailed(true);
+      if (redial) call.close();
+    }, CALL_TIMEOUT_MS);
+    call.peerConnection?.addEventListener('iceconnectionstatechange', showWhenLive);
+    call.on('stream', (incoming) => {
+      stream = incoming;
+      showWhenLive();
+    });
+    call.on('error', (err) => console.error('Video call problem', err));
+    call.on('close', () => {
+      clearTimeout(timer);
+      if (callRef.current !== call) return;
+      callRef.current = null;
+      setRemoteStream(null);
+      setVideoFailed(true);
+      if (redial) setTimeout(() => { if (!callRef.current) redial(); }, REDIAL_MS);
     });
   }, []);
 
@@ -192,9 +227,17 @@ export function useLdrRoom<M extends { t: string }>(onMessage: (message: M) => v
       started = true;
       const conn = peer.connect(roomPeerId(roomCode), { reliable: true, metadata: { clientId: getClientId() } });
       attachConnection(conn, () => {
-        const tracks = streamRef.current!.getTracks();
-        if (!tracks.some((t) => t.kind === 'audio')) tracks.push(silentAudioTrack());
-        attachCall(peer.call(roomPeerId(roomCode), new MediaStream(tracks)));
+        const silence = streamRef.current!.getAudioTracks().length ? null : silentAudioTrack();
+        const dial = () => {
+          if (connRef.current !== conn || !conn.open || !streamRef.current) return;
+          const tracks = streamRef.current.getTracks();
+          if (silence && !tracks.some((t) => t.kind === 'audio')) tracks.push(silence);
+          // Undefined while the introduction server is out of reach
+          const call = peer.call(roomPeerId(roomCode), new MediaStream(tracks)) as MediaConnection | undefined;
+          if (call) attachCall(call, dial);
+          else setTimeout(() => { if (!callRef.current) dial(); }, REDIAL_MS);
+        };
+        dial();
       });
     });
     peer.on('error', (err) => {
@@ -244,5 +287,5 @@ export function useLdrRoom<M extends { t: string }>(onMessage: (message: M) => v
 
   useEffect(() => teardown, [teardown]);
 
-  return { status, role, code, error, remoteStream, create, join, leave, send, replaceStream };
+  return { status, role, code, error, remoteStream, videoFailed, create, join, leave, send, replaceStream };
 }
