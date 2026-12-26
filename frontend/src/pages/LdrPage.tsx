@@ -102,7 +102,8 @@ export function LdrPage() {
   const isHost = role === 'host';
   const connected = status === 'connected';
 
-  const masker = usePersonMasker(backdrop !== 'rooms' && status !== 'idle');
+  // Loaded with separate frames too, so those photos can still switch later
+  const masker = usePersonMasker(status !== 'idle');
 
   // Photos taken before the cut-out tool is ready could never share a background
   const settingUp = backdrop !== 'rooms' && !masker.segmenter && !masker.failed;
@@ -144,7 +145,7 @@ export function LdrPage() {
       try {
         const photos = await Promise.all(shots.map(async (shot): Promise<CapturedPhoto> => ({
           id: shot.id,
-          dataUrl: await renderShot(shot, backdrop, hostLight, guestLight),
+          dataUrl: await renderShot(shot, backdrop, hostLight, guestLight, masker.segmenter),
           capturedAt: new Date(),
           filter: 'original',
           adjustments: { ...DEFAULT_ADJUSTMENTS },
@@ -155,7 +156,7 @@ export function LdrPage() {
       }
     }, 60);
     return () => { stale = true; clearTimeout(timer); };
-  }, [shots, backdrop, hostLight, guestLight, setPhotos, addToast]);
+  }, [shots, backdrop, hostLight, guestLight, masker.segmenter, setPhotos, addToast]);
 
   // ── Taking a photo together ───────────────────────────────────────────
   const endShot = useCallback(() => {
@@ -562,7 +563,7 @@ export function LdrPage() {
             placePanel={(
               <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
                 <div>
-                  <p className="section-label">Shared background</p>
+                  <p className="section-label">Background</p>
                   <BackdropPicker value={backdrop} onChange={setBackdrop} />
                 </div>
                 <div>

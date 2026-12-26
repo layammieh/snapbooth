@@ -653,13 +653,23 @@ button:disabled { cursor: not-allowed; }
   .duo-flash { display: none; }
 }
 
-.backdrop-picker { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 0.5rem; }
-.backdrop-picker button {
+.backdrop-picker { display: flex; flex-direction: column; align-items: center; gap: 0.75rem; width: 100%; min-width: 0; }
+.backdrop-mode { display: flex; gap: 0.25rem; padding: 0.25rem; border-radius: 999px; background: var(--light-pink); }
+.backdrop-mode button {
+  display: inline-flex; align-items: center; gap: 0.35rem; min-height: 38px; padding: 0 0.9rem; white-space: nowrap;
+  border: none; border-radius: 999px; background: none; cursor: pointer;
+  font: 600 0.8rem 'DM Sans', sans-serif; color: var(--brown);
+}
+.backdrop-mode button.active { background: var(--white); box-shadow: 0 1px 5px rgba(81,65,59,0.18); }
+.backdrop-scenes { position: relative; display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 0.5rem; max-width: 100%; }
+.ldr-capture-main .backdrop-scenes { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; padding: 4px 4px 0.5rem; scrollbar-width: thin; }
+.backdrop-scenes button {
+  flex-shrink: 0;
   width: 74px; padding: 0; border: none; background: none; cursor: pointer;
   font: 500 0.68rem 'DM Sans', sans-serif; line-height: 1.25; color: var(--brown);
 }
 .backdrop-thumb { display: block; height: 44px; margin-bottom: 4px; border-radius: 10px; border: 1px solid rgba(81,65,59,0.15); }
-.backdrop-picker button.active { font-weight: 700; }
-.backdrop-picker button.active .backdrop-thumb { box-shadow: 0 0 0 2px var(--white), 0 0 0 4px var(--dusty-rose); }
+.backdrop-scenes button.active { font-weight: 700; }
+.backdrop-scenes button.active .backdrop-thumb { box-shadow: 0 0 0 2px var(--white), 0 0 0 4px var(--dusty-rose); }
 .light-row { display: grid; grid-template-columns: 56px 1fr 44px; align-items: center; gap: 0.75rem; font-size: 0.85rem; font-weight: 600; }
 .light-row span:last-child { text-align: right; }

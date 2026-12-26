@@ -60,7 +60,7 @@ export function grabPicture(video: HTMLVideoElement, mirrored: boolean, height: 
   return canvas;
 }
 
-export function findPerson(segmenter: ImageSegmenter, picture: HTMLCanvasElement, memory?: { previous?: Float32Array }) {
+export function findPerson(segmenter: ImageSegmenter, picture: CanvasImageSource, memory?: { previous?: Float32Array }) {
   const { canvas, ctx } = makeCanvas(MASK_WIDTH, MASK_WIDTH / LAYER_ASPECT);
   ctx.drawImage(picture, 0, 0, canvas.width, canvas.height);
   return maskPerson(segmenter, canvas, memory);
@@ -212,8 +212,31 @@ function decodeLayer(data: LayerData) {
   return layer;
 }
 
-export async function renderShot(shot: DuoShot, backdrop: BackdropId, hostLight: number, guestLight: number): Promise<string> {
-  const [host, guest] = await Promise.all([decodeLayer(shot.host), decodeLayer(shot.guest)]);
+// A photo taken with separate frames before the cut-out tool had loaded has no
+// mask. Find the person afterwards, so it can still move to a shared scene.
+async function prepareLayer(data: LayerData, segmenter: ImageSegmenter | null) {
+  const layer = await decodeLayer(data);
+  if (!layer.mask && segmenter) {
+    try {
+      const mask = findPerson(segmenter, layer.picture);
+      layer.headX = findHead(mask);
+      layer.mask = mask;
+    } catch (err) {
+      console.error('Could not cut out the person', err);
+    }
+  }
+  return layer;
+}
+
+export async function renderShot(
+  shot: DuoShot,
+  backdrop: BackdropId,
+  hostLight: number,
+  guestLight: number,
+  segmenter: ImageSegmenter | null
+): Promise<string> {
+  const cutter = backdrop === 'rooms' ? null : segmenter;
+  const [host, guest] = await Promise.all([prepareLayer(shot.host, cutter), prepareLayer(shot.guest, cutter)]);
   const h = { ...host, light: hostLight };
   const g = { ...guest, light: guestLight };
   const { canvas, ctx } = makeCanvas(PHOTO_HEIGHT * DUO_CELL_ASPECT, PHOTO_HEIGHT);
