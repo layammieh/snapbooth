@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { BoothHeader, BoothStep, CountdownOption } from '../components/BoothHeader';
+import { BackdropPicker, LightSliders } from '../components/BackdropPicker';
 import { CustomizeStep } from '../components/CustomizeStep';
 import { DuoStage } from '../components/DuoStage';
 import { LayoutSelector } from '../components/LayoutSelector';
@@ -15,11 +16,13 @@ import { ToastContainer } from '../components/ToastContainer';
 import { useCamera, useCountdown } from '../hooks/useCamera';
 import { useEditor } from '../hooks/useEditor';
 import { useLdrRoom } from '../hooks/useLdrRoom';
+import { usePersonMasker } from '../hooks/usePersonMasker';
 import { useSharedState } from '../hooks/useSharedState';
 import { useStripExport } from '../hooks/useStripExport';
 import { useToast } from '../hooks/useToast';
 import { buildCSSFilter } from '../utils/canvas';
-import { captureHalf, joinHalves } from '../utils/duoPhoto';
+import type { BackdropId } from '../utils/backdrops';
+import { captureLayer, DuoShot, LayerData, renderShot } from '../utils/duoScene';
 import { CapturedPhoto, DEFAULT_ADJUSTMENTS, EditorHistoryEntry, getPhotoCountForLayout, LayoutType } from '../types';
 
 const PARTNER_PHOTO_TIMEOUT_MS = 20000;
@@ -28,40 +31,46 @@ interface SharedBooth extends EditorHistoryEntry {
   step: BoothStep;
   countdown: CountdownOption;
   hostOnLeft: boolean;
+  backdrop: BackdropId;
+  hostLight: number;
+  guestLight: number;
   footerText: string;
   layout: LayoutType;
 }
 
-type SharedPhoto = { id: string; dataUrl: string };
-
 type BoothMessage =
   | { t: 'hello' }
-  | { t: 'sync'; shared: SharedBooth; photos: SharedPhoto[] }
+  | { t: 'sync'; shared: SharedBooth; shots: DuoShot[] }
   | { t: 'patch'; patch: Partial<SharedBooth> }
   | { t: 'mirror'; on: boolean }
+  | { t: 'ready'; on: boolean }
   | { t: 'ask-shoot' }
   | { t: 'shoot'; id: string; seconds: number; hostOnLeft: boolean }
-  | { t: 'half'; id: string; dataUrl: string }
+  | { t: 'half'; id: string; layer: LayerData }
   | { t: 'cancel'; id: string }
   | { t: 'remove'; id: string }
   | { t: 'clear' };
 
-interface Shot {
+// A photo being taken: complete once both halves are in
+interface PendingShot {
   id: string;
   hostOnLeft: boolean;
-  mine?: string;
-  theirs?: string;
+  mine?: LayerData;
+  theirs?: LayerData;
 }
 
-const isPhoto = (value: unknown): value is string =>
-  typeof value === 'string' && value.startsWith('data:image/jpeg;base64,');
+const isLayer = (value: unknown): value is LayerData => {
+  const layer = value as LayerData | null;
+  return !!layer && typeof layer.picture === 'string' && layer.picture.startsWith('data:image/jpeg;base64,')
+    && (layer.mask === null || (typeof layer.mask === 'string' && layer.mask.startsWith('data:image/png;base64,')));
+};
 
 export function LdrPage() {
   const { code: invitedCode = '' } = useParams();
   const navigate = useNavigate();
   const { toasts, addToast, removeToast } = useToast();
   const editor = useEditor();
-  const { addPhoto, setPhotos, removePhoto, applyExternal } = editor;
+  const { setPhotos, applyExternal } = editor;
 
   const [micWanted, setMicWanted] = useState(true);
   const [micOn, setMicOn] = useState(true);
@@ -71,14 +80,19 @@ export function LdrPage() {
   const [step, setStep] = useState<BoothStep>('layout');
   const [countdown, setCountdown] = useState<CountdownOption>(3);
   const [hostOnLeft, setHostOnLeft] = useState(true);
+  const [backdrop, setBackdrop] = useState<BackdropId>('curtain');
+  const [hostLight, setHostLight] = useState(1);
+  const [guestLight, setGuestLight] = useState(1);
+  const [shots, setShots] = useState<DuoShot[]>([]);
   const [footerText, setFooterText] = useState('Snapbooth');
   const [partnerMirrored, setPartnerMirrored] = useState(true);
+  const [partnerReady, setPartnerReady] = useState(true);
   const [starting, setStarting] = useState(false);
   const [synced, setSynced] = useState(false);
   const [shooting, setShooting] = useState(false);
   const [flashKey, setFlashKey] = useState<string | null>(null);
 
-  const shotRef = useRef<Shot | null>(null);
+  const shotRef = useRef<PendingShot | null>(null);
   const shotTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const audioRef = useRef<HTMLAudioElement>(null);
 
@@ -88,22 +102,31 @@ export function LdrPage() {
   const isHost = role === 'host';
   const connected = status === 'connected';
 
+  const masker = usePersonMasker(backdrop !== 'rooms' && status !== 'idle');
+
+  // Photos taken before the cut-out tool is ready could never share a background
+  const settingUp = backdrop !== 'rooms' && !masker.segmenter && !masker.failed;
+  const waitingForPartner = backdrop !== 'rooms' && !partnerReady;
+
   const maxPhotos = getPhotoCountForLayout(editor.layout);
-  const photoCount = Math.min(editor.photos.length, maxPhotos);
+  const photoCount = Math.min(shots.length, maxPhotos);
   const localOnLeft = isHost ? hostOnLeft : !hostOnLeft;
   const { download, isExporting, previewImageUrl, closePreview } = useStripExport(editor, footerText, addToast, true);
 
   // ── Shared booth state ────────────────────────────────────────────────
   const { layout, filter, adjustments, stickers, background, borderWidth, borderColor } = editor;
   const shared = useMemo<SharedBooth>(() => ({
-    step, countdown, hostOnLeft, footerText, layout, filter, adjustments, stickers, background, borderWidth, borderColor,
-  }), [step, countdown, hostOnLeft, footerText, layout, filter, adjustments, stickers, background, borderWidth, borderColor]);
+    step, countdown, hostOnLeft, backdrop, hostLight, guestLight, footerText, layout, filter, adjustments, stickers, background, borderWidth, borderColor,
+  }), [step, countdown, hostOnLeft, backdrop, hostLight, guestLight, footerText, layout, filter, adjustments, stickers, background, borderWidth, borderColor]);
 
   const applyShared = useCallback((patch: Partial<SharedBooth>) => {
-    const { step: s, countdown: c, hostOnLeft: h, footerText: f, ...design } = patch;
+    const { step: s, countdown: c, hostOnLeft: h, backdrop: b, hostLight: hl, guestLight: gl, footerText: f, ...design } = patch;
     if (s !== undefined) setStep(s);
     if (c !== undefined) setCountdown(c);
     if (h !== undefined) setHostOnLeft(h);
+    if (b !== undefined) setBackdrop(b);
+    if (hl !== undefined) setHostLight(hl);
+    if (gl !== undefined) setGuestLight(gl);
     if (f !== undefined) setFooterText(f);
     if (Object.keys(design).length > 0) applyExternal(design);
   }, [applyExternal]);
@@ -113,6 +136,27 @@ export function LdrPage() {
     active: connected && synced, isHost, sendPatch, apply: applyShared,
   });
 
+  // The strip's photos are drawn from both people's layers, so the background
+  // and lighting can still change after the photo is taken
+  useEffect(() => {
+    let stale = false;
+    const timer = setTimeout(async () => {
+      try {
+        const photos = await Promise.all(shots.map(async (shot): Promise<CapturedPhoto> => ({
+          id: shot.id,
+          dataUrl: await renderShot(shot, backdrop, hostLight, guestLight),
+          capturedAt: new Date(),
+          filter: 'original',
+          adjustments: { ...DEFAULT_ADJUSTMENTS },
+        })));
+        if (!stale) setPhotos(photos);
+      } catch {
+        if (!stale) addToast('A photo could not be drawn. Try taking it again.', 'error');
+      }
+    }, 60);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [shots, backdrop, hostLight, guestLight, setPhotos, addToast]);
+
   // ── Taking a photo together ───────────────────────────────────────────
   const endShot = useCallback(() => {
     clearTimeout(shotTimerRef.current);
@@ -121,21 +165,16 @@ export function LdrPage() {
     setShooting(false);
   }, [cancelCountdown]);
 
-  const finishShot = async () => {
+  const finishShot = () => {
     const shot = shotRef.current;
     if (!shot?.mine || !shot.theirs) return;
     clearTimeout(shotTimerRef.current);
     shotRef.current = null;
-    const mineOnLeft = isHost ? shot.hostOnLeft : !shot.hostOnLeft;
-    try {
-      const photo = await (mineOnLeft ? joinHalves(shot.mine, shot.theirs) : joinHalves(shot.theirs, shot.mine));
-      addPhoto(photo, shot.id);
-      if (editor.photos.length + 1 >= maxPhotos) {
-        addToast(`All ${maxPhotos} photos taken! Time to decorate ✨`, 'success');
-        if (isHost) setTimeout(() => setStep('customize'), 900);
-      }
-    } catch {
-      addToast('That photo did not come through. Try again.', 'error');
+    const { id, hostOnLeft: left, mine, theirs } = shot;
+    setShots((s) => [...s, { id, hostOnLeft: left, host: isHost ? mine : theirs, guest: isHost ? theirs : mine }]);
+    if (shots.length + 1 >= maxPhotos) {
+      addToast(`All ${maxPhotos} photos taken! Time to decorate ✨`, 'success');
+      if (isHost) setTimeout(() => setStep('customize'), 900);
     }
     setShooting(false);
   };
@@ -143,7 +182,7 @@ export function LdrPage() {
   const snap = () => {
     const shot = shotRef.current;
     if (!shot) return;
-    const half = camera.videoRef.current && captureHalf(camera.videoRef.current, camera.isMirrored);
+    const half = camera.videoRef.current && captureLayer(camera.videoRef.current, camera.isMirrored, masker.segmenter);
     if (!half) {
       send({ t: 'cancel', id: shot.id });
       endShot();
@@ -152,18 +191,18 @@ export function LdrPage() {
     }
     shot.mine = half;
     setFlashKey(shot.id);
-    send({ t: 'half', id: shot.id, dataUrl: half });
+    send({ t: 'half', id: shot.id, layer: half });
     shotTimerRef.current = setTimeout(() => {
       endShot();
       addToast("Your partner's photo did not arrive. Try again.", 'error');
     }, PARTNER_PHOTO_TIMEOUT_MS);
-    void finishShot();
+    finishShot();
   };
   // The countdown outlives the render that started it
   const snapRef = useRef(snap);
   useEffect(() => { snapRef.current = snap; });
 
-  const beginShot = (shot: Shot, seconds: number) => {
+  const beginShot = (shot: PendingShot, seconds: number) => {
     shotRef.current = shot;
     setShooting(true);
     if (seconds > 0) startCountdown(seconds, () => snapRef.current());
@@ -172,7 +211,7 @@ export function LdrPage() {
 
   // The host starts every shot, so two people pressing at once take one photo
   const shoot = () => {
-    if (!connected || !synced || shotRef.current || shooting || step !== 'capture' || photoCount >= maxPhotos) return;
+    if (!connected || !synced || shotRef.current || shooting || settingUp || waitingForPartner || step !== 'capture' || photoCount >= maxPhotos) return;
     if (!isHost) {
       send({ t: 'ask-shoot' });
       return;
@@ -195,7 +234,7 @@ export function LdrPage() {
         send({
           t: 'sync',
           shared: takeSnapshot(),
-          photos: editor.photos.map(({ id, dataUrl }) => ({ id, dataUrl })),
+          shots,
         });
         send({ t: 'mirror', on: camera.isMirrored });
         setSynced(true);
@@ -203,22 +242,21 @@ export function LdrPage() {
         break;
       case 'sync':
         receive(message.shared);
-        setPhotos(message.photos.filter((p) => isPhoto(p.dataUrl)).map((p): CapturedPhoto => ({
-          id: p.id, dataUrl: p.dataUrl, capturedAt: new Date(), filter: 'original', adjustments: { ...DEFAULT_ADJUSTMENTS },
-        })));
+        setShots(message.shots.filter((s) => isLayer(s.host) && isLayer(s.guest)));
         setSynced(true);
         addToast("You're in the booth together! 💕", 'success');
         break;
       case 'patch': receive(message.patch); break;
       case 'mirror': setPartnerMirrored(message.on); break;
+      case 'ready': setPartnerReady(message.on); break;
       case 'ask-shoot': if (isHost) shoot(); break;
       case 'shoot':
         if (!isHost) beginShot({ id: message.id, hostOnLeft: message.hostOnLeft }, message.seconds);
         break;
       case 'half':
-        if (shotRef.current?.id === message.id && isPhoto(message.dataUrl)) {
-          shotRef.current.theirs = message.dataUrl;
-          void finishShot();
+        if (shotRef.current?.id === message.id && isLayer(message.layer)) {
+          shotRef.current.theirs = message.layer;
+          finishShot();
         }
         break;
       case 'cancel':
@@ -227,8 +265,8 @@ export function LdrPage() {
           addToast('Photo cancelled', 'info');
         }
         break;
-      case 'remove': removePhoto(message.id); break;
-      case 'clear': setPhotos([]); break;
+      case 'remove': setShots((s) => s.filter((shot) => shot.id !== message.id)); break;
+      case 'clear': setShots([]); break;
     }
   };
   useEffect(() => { handleMessageRef.current = handleMessage; });
@@ -246,6 +284,10 @@ export function LdrPage() {
   useEffect(() => {
     if (synced) send({ t: 'mirror', on: camera.isMirrored });
   }, [synced, camera.isMirrored, send]);
+
+  useEffect(() => {
+    if (synced) send({ t: 'ready', on: !settingUp });
+  }, [synced, settingUp, send]);
 
   useEffect(() => {
     camera.stream?.getAudioTracks().forEach((t) => { t.enabled = micOn; });
@@ -274,10 +316,13 @@ export function LdrPage() {
   const joinBooth = (code: string) => openCamera((stream) => room.join(code, stream));
 
   const leave = () => {
-    if (editor.photos.length > 0 && !window.confirm("Leave the booth? Photos you haven't downloaded will be lost.")) return;
+    if (shots.length > 0 && !window.confirm("Leave the booth? Photos you haven't downloaded will be lost.")) return;
     room.leave();
     camera.stopStream();
     editor.resetAll();
+    setShots([]);
+    setHostLight(1);
+    setGuestLight(1);
     setFooterText('Snapbooth');
     setHostOnLeft(true);
     setStep('layout');
@@ -285,17 +330,20 @@ export function LdrPage() {
   };
 
   const clearPhotos = () => {
-    setPhotos([]);
+    setShots([]);
     send({ t: 'clear' });
   };
   const reset = () => {
     editor.resetAll();
+    setShots([]);
+    setHostLight(1);
+    setGuestLight(1);
     send({ t: 'clear' });
     setFooterText('Snapbooth');
     setStep('layout');
   };
   const deletePhoto = (id: string) => {
-    removePhoto(id);
+    setShots((s) => s.filter((shot) => shot.id !== id));
     send({ t: 'remove', id });
   };
 
@@ -316,7 +364,7 @@ export function LdrPage() {
     </>
   );
 
-  const everTogether = connected || status === 'partner-left' || editor.photos.length > 0;
+  const everTogether = connected || status === 'partner-left' || shots.length > 0;
 
   if (!everTogether && status !== 'waiting') {
     return (
@@ -344,6 +392,10 @@ export function LdrPage() {
       localOnLeft={localOnLeft}
       localMirrored={camera.isMirrored}
       remoteMirrored={partnerMirrored}
+      localLight={isHost ? hostLight : guestLight}
+      remoteLight={isHost ? guestLight : hostLight}
+      backdrop={backdrop}
+      segmenter={masker.segmenter}
       localVideoRef={camera.videoRef}
       filter={buildCSSFilter(filter, adjustments)}
       count={count}
@@ -374,6 +426,22 @@ export function LdrPage() {
         </button>
       </div>
     </DuoStage>
+  );
+
+  const lightSliders = (
+    <LightSliders
+      mine={isHost ? hostLight : guestLight}
+      partner={isHost ? guestLight : hostLight}
+      onMineChange={isHost ? setHostLight : setGuestLight}
+      onPartnerChange={isHost ? setGuestLight : setHostLight}
+    />
+  );
+  const maskerNote = backdrop !== 'rooms' && !masker.segmenter && (
+    <p className="ldr-note" role="status">
+      {masker.failed
+        ? <>The shared background could not load. <button className="btn-ghost" onClick={masker.retry}><RefreshCcw size={13} /> Try again</button></>
+        : 'Setting up your shared background…'}
+    </p>
   );
 
   if (status === 'waiting' && !everTogether) {
@@ -432,19 +500,22 @@ export function LdrPage() {
           <div className="booth-capture-grid ldr-capture-grid">
             <div className="ldr-capture-main">
               <div className="duo-stage-fit">{stage}</div>
+              {maskerNote}
+              <BackdropPicker value={backdrop} onChange={setBackdrop} />
               {count !== null ? (
                 <button className="btn-secondary" onClick={cancelShot}>Cancel</button>
               ) : (
                 <button
                   className="btn-primary"
                   onClick={shoot}
-                  disabled={!connected || !synced || !remoteStream || shooting || photoCount >= maxPhotos}
+                  disabled={!connected || !synced || !remoteStream || shooting || settingUp || waitingForPartner || photoCount >= maxPhotos}
                   style={{ padding: '0.9rem 2.5rem', fontSize: '1rem' }}
                 >
                   <Camera size={20} />
                   {photoCount >= maxPhotos ? 'All slots filled'
                     : shooting ? 'Developing…'
                     : !connected ? 'Waiting for your partner'
+                    : settingUp || waitingForPartner ? 'Getting ready…'
                     : 'Take photo together'}
                 </button>
               )}
@@ -488,6 +559,18 @@ export function LdrPage() {
             onAddPhoto={() => setStep('capture')}
             onRemovePhoto={deletePhoto}
             duo
+            placePanel={(
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                <div>
+                  <p className="section-label">Shared background</p>
+                  <BackdropPicker value={backdrop} onChange={setBackdrop} />
+                </div>
+                <div>
+                  <p className="section-label">Match your lighting</p>
+                  {lightSliders}
+                </div>
+              </div>
+            )}
           />
         )}
       </div>

@@ -582,17 +582,19 @@ button:disabled { cursor: not-allowed; }
   background: linear-gradient(135deg, var(--soft-pink), var(--lavender));
   box-shadow: var(--shadow-md);
 }
-.duo-stage-fit { width: min(100%, calc((100vh - 330px) * 1.5)); min-width: min(100%, 420px); margin: 0 auto; }
+.duo-stage-fit { width: min(100%, calc((100vh - 420px) * 1.5)); min-width: min(100%, 420px); margin: 0 auto; }
 .duo-stage-small { width: min(100%, 360px); }
 
-.duo-half { position: relative; flex: 1 1 50%; min-width: 0; height: 100%; overflow: hidden; }
-.duo-half video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.duo-stage canvas { width: 100%; height: 100%; display: block; }
+.duo-source { position: absolute; width: 2px; height: 2px; opacity: 0.01; pointer-events: none; }
 .duo-placeholder {
+  position: absolute; top: 0; width: 50%;
   height: 100%; padding: 1rem; text-align: center; font-size: 0.85rem; font-weight: 600;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.75rem;
+  background: rgba(255,249,242,0.72);
 }
 .duo-name {
-  position: absolute; bottom: 0.6rem; left: 50%; transform: translateX(-50%);
+  position: absolute; bottom: 0.6rem; transform: translateX(-50%);
   display: inline-flex; align-items: center; gap: 0.3rem; white-space: nowrap;
   background: rgba(255,255,255,0.85); border-radius: 20px; padding: 0.15rem 0.6rem;
   font-size: 0.7rem; font-weight: 600;
@@ -650,3 +652,14 @@ button:disabled { cursor: not-allowed; }
 @media (prefers-reduced-motion: reduce) {
   .duo-flash { display: none; }
 }
+
+.backdrop-picker { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 0.5rem; }
+.backdrop-picker button {
+  width: 74px; padding: 0; border: none; background: none; cursor: pointer;
+  font: 500 0.68rem 'DM Sans', sans-serif; line-height: 1.25; color: var(--brown);
+}
+.backdrop-thumb { display: block; height: 44px; margin-bottom: 4px; border-radius: 10px; border: 1px solid rgba(81,65,59,0.15); }
+.backdrop-picker button.active { font-weight: 700; }
+.backdrop-picker button.active .backdrop-thumb { box-shadow: 0 0 0 2px var(--white), 0 0 0 4px var(--dusty-rose); }
+.light-row { display: grid; grid-template-columns: 56px 1fr 44px; align-items: center; gap: 0.75rem; font-size: 0.85rem; font-weight: 600; }
+.light-row span:last-child { text-align: right; }

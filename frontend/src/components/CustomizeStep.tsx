@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
-import { Camera, Download, SlidersHorizontal, Sticker, Layout } from 'lucide-react';
+import { Camera, Download, SlidersHorizontal, Sticker, Layout, Image } from 'lucide-react';
 import { PhotoStrip } from './PhotoStrip';
 import { FilterPanel } from './FilterPanel';
 import { StickerPanel } from './StickerPanel';
 import type { Editor } from '../hooks/useEditor';
 
-type CustomizeTab = 'filters' | 'borders' | 'stickers';
+type CustomizeTab = 'place' | 'filters' | 'borders' | 'stickers';
 
 interface CustomizeStepProps {
   editor: Editor;
@@ -17,12 +17,14 @@ interface CustomizeStepProps {
   onAddPhoto: () => void;
   onRemovePhoto: (id: string) => void;
   duo?: boolean;
+  /** Adds a "Place" tab for the long-distance booth */
+  placePanel?: React.ReactNode;
 }
 
 export function CustomizeStep({
-  editor, footerText, onFooterTextChange, onDownload, isExporting, onRetake, onAddPhoto, onRemovePhoto, duo = false,
+  editor, footerText, onFooterTextChange, onDownload, isExporting, onRetake, onAddPhoto, onRemovePhoto, duo = false, placePanel,
 }: CustomizeStepProps) {
-  const [customizeTab, setCustomizeTab] = useState<CustomizeTab>('filters');
+  const [customizeTab, setCustomizeTab] = useState<CustomizeTab>(placePanel ? 'place' : 'filters');
   const sampleImage = editor.photos[0]?.dataUrl;
 
   return (
@@ -121,7 +123,8 @@ export function CustomizeStep({
           boxShadow: 'inset 0 1px 3px rgba(81,65,59,0.06)',
         }}>
           {[
-            { id: 'filters', label: 'Filters', icon: <SlidersHorizontal size={15} /> },
+            ...(placePanel ? [{ id: 'place', label: 'Place', icon: <Image size={15} /> }] : []),
+              { id: 'filters', label: 'Filters', icon: <SlidersHorizontal size={15} /> },
             { id: 'borders', label: 'Borders & Color', icon: <Layout size={15} /> },
             { id: 'stickers', label: 'Stickers', icon: <Sticker size={15} /> },
           ].map((tab) => {
@@ -160,7 +163,8 @@ export function CustomizeStep({
 
         {/* Tab Content */}
         <div style={{ flex: 1, overflowY: 'auto', padding: '1.25rem' }}>
-          {customizeTab === 'filters' && (
+          {customizeTab === 'place' && placePanel}
+            {customizeTab === 'filters' && (
             <FilterPanel
               sampleImage={sampleImage}
               activeFilter={editor.filter}
