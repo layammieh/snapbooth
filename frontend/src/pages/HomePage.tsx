@@ -1,8 +1,14 @@
 import React, { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { Camera, Cloud, Printer, Smartphone, Star, Download, Sparkles, Heart } from 'lucide-react';
+import { Camera, Printer, Smartphone, Star, Download, Sparkles, Heart } from 'lucide-react';
 
 const FEATURES = [
+  {
+    icon: <Heart size={24} />,
+    title: 'Long-Distance Booth',
+    desc: 'Share an invite code, appear side by side, and take and decorate one strip together.',
+    color: '#E9E1F5',
+  },
   {
     icon: <Camera size={24} />,
     title: 'Live Webcam Capture',
@@ -34,7 +40,7 @@ const FEATURES = [
     color: '#E9E1F5',
   },
   {
-    icon: <Heart size={24} />,
+    icon: <Star size={24} />,
     title: 'Zero Clutter Studio',
     desc: 'No account or setup needed — pick your layout, take your pictures, and save.',
     color: '#FFF9F2',
@@ -155,7 +161,13 @@ export function HomePage() {
                   <Camera size={20} /> Launch Photobooth
                 </button>
               </Link>
+              <Link to="/ldr" className="btn-secondary" style={{ padding: '0.95rem 1.8rem', fontSize: '1.05rem', textDecoration: 'none', background: 'rgba(255,255,255,0.6)' }}>
+                <Heart size={19} /> LDR Booth
+              </Link>
             </div>
+            <p style={{ fontSize: '0.875rem', color: 'var(--warm-gray)', margin: '0.9rem 0 0' }}>
+              In a long-distance relationship? Invite your partner and take a strip side by side.
+            </p>
 
             {/* Stats */}
             <div style={{
@@ -167,7 +179,7 @@ export function HomePage() {
             }}>
               {[
                 { value: '12', label: 'Filters' },
-                { value: '8', label: 'Layouts' },
+                { value: '6', label: 'Layouts' },
                 { value: '300', label: 'DPI Export' },
               ].map((stat) => (
                 <div key={stat.label}>
@@ -178,7 +190,7 @@ export function HomePage() {
                     color: 'var(--brown)',
                     lineHeight: 1,
                   }}>
-                    {stat.value}<span style={{ color: 'var(--dusty-rose)' }}>+</span>
+                    {stat.value}
                   </div>
                   <div style={{ fontSize: '0.8rem', color: 'var(--warm-gray)', marginTop: 2 }}>
                     {stat.label}

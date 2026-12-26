@@ -1,8 +1,11 @@
 import { FilterType, AdjustmentSettings, StickerItem, LayoutType, PrintSettings } from '../types';
+import { getStripGeometry } from './stripGeometry';
+import { applyFilterToPixels, supportsCanvasFilter } from './pixelFilter';
 
-// Build CSS filter string from filter type and adjustments
-export function buildCSSFilter(filter: FilterType, adj: AdjustmentSettings): string {
-  const base = `brightness(${adj.brightness / 100}) saturate(${adj.saturation / 100}) contrast(${adj.contrast / 100}) blur(${adj.blur}px)`;
+// Build CSS filter string from filter type and adjustments. Blur is in preview
+// pixels, so the export passes its scale to keep the same softness.
+export function buildCSSFilter(filter: FilterType, adj: AdjustmentSettings, scale = 1): string {
+  const base = `brightness(${adj.brightness / 100}) saturate(${adj.saturation / 100}) contrast(${adj.contrast / 100}) blur(${adj.blur * scale}px)`;
 
   const filterMap: Record<FilterType, string> = {
     original: base,
@@ -14,26 +17,12 @@ export function buildCSSFilter(filter: FilterType, adj: AdjustmentSettings): str
     softglow: `${base} brightness(1.1) contrast(0.9) saturate(1.1)`,
     retro: `${base} sepia(0.5) saturate(1.3) hue-rotate(-15deg) contrast(0.9)`,
     film: `${base} contrast(1.1) saturate(0.8) sepia(0.15)`,
-    dreamy: `${base} brightness(1.1) saturate(0.8) blur(0.5px)`,
+    dreamy: `${base} brightness(1.1) saturate(0.8) blur(${0.5 * scale}px)`,
     bright: `${base} brightness(1.3) saturate(1.1) contrast(0.9)`,
     contrast: `${base} contrast(1.4) saturate(1.1)`,
   };
 
   return filterMap[filter] || base;
-}
-
-// Apply filter to canvas context
-export function applyCanvasFilter(
-  ctx: CanvasRenderingContext2D,
-  filter: FilterType,
-  adj: AdjustmentSettings
-): void {
-  ctx.filter = buildCSSFilter(filter, adj);
-}
-
-// Reset canvas filter
-export function resetCanvasFilter(ctx: CanvasRenderingContext2D): void {
-  ctx.filter = 'none';
 }
 
 // Get pixel dimensions from print settings - always portrait for photobooth strips
@@ -103,177 +92,165 @@ export function getPhotoCountForLayout(layout: LayoutType): number {
   return map[layout] || 1;
 }
 
+export interface StripDesign {
+  layout: LayoutType;
+  filter: FilterType;
+  adjustments: AdjustmentSettings;
+  stickers: StickerItem[];
+  background: string;
+  borderWidth: number;
+  borderColor: string;
+  footerText: string;
+}
+
+export function isDarkBackground(background: string): boolean {
+  const c = background.toLowerCase();
+  return c === '#000000' || c === '#1a1a2e';
+}
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = src;
+  });
+}
+
+// Cover-fit an image into a w x h canvas, with the filter baked in
+function renderCell(img: HTMLImageElement, w: number, h: number, filter: string): HTMLCanvasElement {
+  const cell = document.createElement('canvas');
+  cell.width = Math.max(1, Math.round(w));
+  cell.height = Math.max(1, Math.round(h));
+  const ctx = cell.getContext('2d')!;
+  ctx.imageSmoothingQuality = 'high';
+
+  const cellAspect = w / h;
+  let sw = img.width, sh = img.height;
+  if (img.width / img.height > cellAspect) sw = img.height * cellAspect;
+  else sh = img.width / cellAspect;
+
+  if (supportsCanvasFilter) ctx.filter = filter;
+  ctx.drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, 0, 0, cell.width, cell.height);
+  if (!supportsCanvasFilter) applyFilterToPixels(cell, filter);
+  return cell;
+}
+
 // Main export function: render layout to canvas
 export async function renderPhotoStrip(
   photos: string[], // data URLs
-  layout: LayoutType,
-  filter: FilterType,
-  adjustments: AdjustmentSettings,
-  stickers: StickerItem[],
-  background: string,
-  borderWidth: number,
-  borderColor: string,
-  printPixels: { width: number; height: number },
-  footerText: string = ''
+  design: StripDesign,
+  outputWidth: number,
+  duo = false
 ): Promise<string> {
+  const { layout, background, stickers } = design;
+  const g = getStripGeometry(layout, outputWidth, design.borderWidth, duo);
   const canvas = document.createElement('canvas');
-  const { cols, rows } = getLayoutGrid(layout);
-  const gap = Math.round(printPixels.width * 0.025);
-  const border = borderWidth;
-
-  canvas.width = printPixels.width;
-  canvas.height = printPixels.height;
-
+  canvas.width = Math.round(g.width);
+  canvas.height = Math.round(g.height);
   const ctx = canvas.getContext('2d')!;
+
+  await document.fonts?.ready;
 
   // Background
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   // Border
-  if (border > 0) {
-    ctx.strokeStyle = borderColor;
-    ctx.lineWidth = border;
-    ctx.strokeRect(border / 2, border / 2, canvas.width - border, canvas.height - border);
+  if (g.border > 0) {
+    ctx.strokeStyle = design.borderColor;
+    ctx.lineWidth = g.border;
+    ctx.strokeRect(g.border / 2, g.border / 2, canvas.width - g.border, canvas.height - g.border);
   }
 
-  // Reserve space at bottom for text and date
-  const bottomSpace = Math.round(canvas.height * 0.11);
-  const innerW = canvas.width - gap * 2 - border * 2;
-  const innerH = canvas.height - gap * 2 - border * 2 - bottomSpace;
-  const cellW = (innerW - gap * (cols - 1)) / cols;
-  const cellH = (innerH - gap * (rows - 1)) / rows;
+  const cssFilter = buildCSSFilter(design.filter, design.adjustments, g.scale);
 
-  const loadImage = (src: string): Promise<HTMLImageElement> =>
-    new Promise((resolve, reject) => {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => resolve(img);
-      img.onerror = reject;
-      img.src = src;
-    });
-
-  for (let i = 0; i < Math.min(photos.length, cols * rows); i++) {
-    const col = i % cols;
-    const row = Math.floor(i / cols);
-    const x = gap + border + col * (cellW + gap);
-    const y = gap + border + row * (cellH + gap);
-
+  for (let i = 0; i < Math.min(photos.length, g.cols * g.rows); i++) {
+    const x = g.gap + g.border + (i % g.cols) * (g.cellW + g.gap);
+    const y = g.gap + g.border + Math.floor(i / g.cols) * (g.cellH + g.gap);
+    ctx.save();
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') ctx.roundRect(x, y, g.cellW, g.cellH, 4 * g.scale);
+    else ctx.rect(x, y, g.cellW, g.cellH);
+    ctx.clip();
     try {
       const img = await loadImage(photos[i]);
-      ctx.save();
-      ctx.beginPath();
-      if (typeof ctx.roundRect === 'function') {
-        ctx.roundRect(x, y, cellW, cellH, 4);
-      } else {
-        ctx.rect(x, y, cellW, cellH);
-      }
-      ctx.clip();
-      applyCanvasFilter(ctx, filter, adjustments);
-
-      // Cover fit
-      const imgAspect = img.width / img.height;
-      const cellAspect = cellW / cellH;
-      let sx = 0, sy = 0, sw = img.width, sh = img.height;
-
-      if (imgAspect > cellAspect) {
-        sw = img.height * cellAspect;
-        sx = (img.width - sw) / 2;
-      } else {
-        sh = img.width / cellAspect;
-        sy = (img.height - sh) / 2;
-      }
-
-      ctx.drawImage(img, sx, sy, sw, sh, x, y, cellW, cellH);
-      resetCanvasFilter(ctx);
-      ctx.restore();
-    } catch (e) {
+      ctx.drawImage(renderCell(img, g.cellW, g.cellH, cssFilter), x, y, g.cellW, g.cellH);
+    } catch {
       // Placeholder
       ctx.fillStyle = '#f0e8ec';
-      ctx.fillRect(x, y, cellW, cellH);
-    }
-  }
-
-  // Draw stickers
-  for (const sticker of stickers) {
-    ctx.save();
-    const sx = (sticker.x / 100) * canvas.width;
-    const sy = (sticker.y / 100) * canvas.height;
-    ctx.translate(sx, sy);
-    ctx.rotate((sticker.rotation * Math.PI) / 180);
-    const scale = sticker.scale || 1;
-    ctx.scale(scale, scale);
-
-    if (sticker.type === 'text') {
-      ctx.font = `${sticker.fontSize || 24}px ${sticker.fontFamily || 'DM Sans'}`;
-      ctx.fillStyle = sticker.color || '#51413B';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(sticker.content, 0, 0);
-    } else {
-      const size = (sticker.width || 40) * (printPixels.width / 400);
-      ctx.font = `${size}px serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(sticker.content, 0, 0);
+      ctx.fillRect(x, y, g.cellW, g.cellH);
     }
     ctx.restore();
   }
 
-  // Draw Bottom Space: User Text and Small Date on Bottom Right
-  const footerY = canvas.height - bottomSpace / 2;
-  
+  const dark = isDarkBackground(background);
+  const footerTop = canvas.height - g.border - g.gap - g.footerH;
+
   // Date stamp (bottom right)
-  const today = new Date();
-  const dateStr = today.toLocaleDateString('en-US', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
-  const dateFontSize = Math.max(14, Math.round(canvas.width * 0.032));
+  const dateStr = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
   ctx.save();
-  ctx.font = `600 ${dateFontSize}px 'Playfair Display', Georgia, serif`;
-  ctx.fillStyle = background.toLowerCase() === '#000000' || background.toLowerCase() === '#1a1a2e' ? '#A09895' : '#8C7B75';
+  ctx.font = `600 ${g.dateFont}px 'Playfair Display', Georgia, serif`;
+  ctx.fillStyle = dark ? '#B5ABA7' : '#8C7B75';
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
-  ctx.fillText(dateStr, canvas.width - gap - border - 8, canvas.height - bottomSpace * 0.28);
+  ctx.fillText(dateStr, canvas.width - g.gap - g.border - 4 * g.scale, footerTop + g.footerH * 0.78);
   ctx.restore();
 
   // User custom message (center of footer)
-  if (footerText && footerText.trim()) {
-    const textFontSize = Math.max(18, Math.round(canvas.width * 0.052));
-    const isDark = background.toLowerCase() === '#000000' || background.toLowerCase() === '#1a1a2e';
-    const mainColor = isDark ? '#FFFFFF' : '#51413B';
-    const pinkColor = '#D4A0B5';
-    const textY = canvas.height - bottomSpace * 0.65;
+  const text = design.footerText.trim();
+  if (text) {
+    const mainColor = dark ? '#FFFFFF' : '#51413B';
+    const textY = footerTop + g.footerH * 0.38;
+    const maxWidth = canvas.width - (g.gap + g.border) * 2;
+    const setFont = (size: number) => { ctx.font = `700 ${size}px 'Playfair Display', Georgia, serif`; };
 
     ctx.save();
-    ctx.font = `700 ${textFontSize}px 'Playfair Display', Georgia, serif`;
     ctx.textBaseline = 'middle';
+    setFont(g.textFont);
+    const measured = ctx.measureText(text).width;
+    if (measured > maxWidth) setFont((g.textFont * maxWidth) / measured);
 
-    const trimmed = footerText.trim();
-    if (trimmed.toLowerCase() === 'snapbooth') {
-      const snapPart = trimmed.slice(0, 4);
-      const boothPart = trimmed.slice(4);
+    if (text.toLowerCase() === 'snapbooth') {
+      const snapPart = text.slice(0, 4);
+      const boothPart = text.slice(4);
       const snapWidth = ctx.measureText(snapPart).width;
-      const boothWidth = ctx.measureText(boothPart).width;
-      const totalWidth = snapWidth + boothWidth;
-      const startX = (canvas.width - totalWidth) / 2;
-
+      const startX = (canvas.width - snapWidth - ctx.measureText(boothPart).width) / 2;
       ctx.textAlign = 'left';
       ctx.fillStyle = mainColor;
       ctx.fillText(snapPart, startX, textY);
-      ctx.fillStyle = pinkColor;
+      ctx.fillStyle = '#D4A0B5';
       ctx.fillText(boothPart, startX + snapWidth, textY);
     } else {
       ctx.textAlign = 'center';
       ctx.fillStyle = mainColor;
-      ctx.fillText(trimmed, canvas.width / 2, textY);
+      ctx.fillText(text, canvas.width / 2, textY);
     }
     ctx.restore();
   }
 
-  return canvas.toDataURL('image/png', 1.0);
+  // Stickers go last so they can overlap the footer, as they do on screen
+  for (const sticker of stickers) {
+    ctx.save();
+    ctx.translate((sticker.x / 100) * canvas.width, (sticker.y / 100) * canvas.height);
+    ctx.rotate(((sticker.rotation || 0) * Math.PI) / 180);
+    const scale = (sticker.scale || 1) * g.scale;
+    ctx.scale(scale, scale);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (sticker.type === 'text') {
+      ctx.font = `600 ${sticker.fontSize || 20}px '${sticker.fontFamily || 'DM Sans'}'`;
+      ctx.fillStyle = sticker.color || '#51413B';
+    } else {
+      ctx.font = `${(sticker.width || 36) * 0.8}px serif`;
+      ctx.fillStyle = '#000000';
+    }
+    ctx.fillText(sticker.content, 0, 0);
+    ctx.restore();
+  }
+
+  return canvas.toDataURL('image/png');
 }
 
 // Download helper with full iOS Safari, Web Share API, and blob support

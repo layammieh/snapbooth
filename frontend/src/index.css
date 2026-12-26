@@ -565,3 +565,111 @@ select {
   }
 }
 
+
+/* ==========================================================================
+   LDR Booth
+   ========================================================================== */
+button:disabled { cursor: not-allowed; }
+.btn-primary:disabled, .btn-secondary:disabled { opacity: 0.5; transform: none; box-shadow: none; }
+
+.duo-stage {
+  position: relative;
+  display: flex;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  overflow: hidden;
+  border-radius: 20px;
+  background: linear-gradient(135deg, var(--soft-pink), var(--lavender));
+  box-shadow: var(--shadow-md);
+}
+.duo-stage-fit { width: min(100%, calc((100vh - 420px) * 1.5)); min-width: min(100%, 420px); margin: 0 auto; }
+.duo-stage-small { width: min(100%, 360px); }
+
+.duo-stage canvas { width: 100%; height: 100%; display: block; }
+.duo-source { position: absolute; width: 2px; height: 2px; opacity: 0.01; pointer-events: none; }
+.duo-placeholder {
+  position: absolute; top: 0; width: 50%;
+  height: 100%; padding: 1rem; text-align: center; font-size: 0.85rem; font-weight: 600;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.75rem;
+  background: rgba(255,249,242,0.72);
+}
+.duo-name {
+  position: absolute; bottom: 0.6rem; transform: translateX(-50%);
+  display: inline-flex; align-items: center; gap: 0.3rem; white-space: nowrap;
+  background: rgba(255,255,255,0.85); border-radius: 20px; padding: 0.15rem 0.6rem;
+  font-size: 0.7rem; font-weight: 600;
+}
+.duo-controls { position: absolute; top: 0.6rem; right: 0.6rem; display: flex; gap: 0.4rem; z-index: 11; }
+.duo-controls .btn-icon { background: rgba(255,255,255,0.85); }
+@keyframes duoFlash { from { opacity: 0.95; } to { opacity: 0; } }
+.duo-flash { position: absolute; inset: 0; background: white; pointer-events: none; z-index: 12; animation: duoFlash 0.5s ease-out forwards; }
+
+.ldr-lobby, .ldr-waiting {
+  max-width: 860px; margin: 0 auto; padding: 2.5rem 1.25rem;
+  display: flex; flex-direction: column; align-items: center; gap: 1.25rem; text-align: center;
+}
+.ldr-waiting { padding-top: 1.5rem; }
+.ldr-lobby h1 { font-size: clamp(1.9rem, 5vw, 3rem); line-height: 1.15; margin: 0; letter-spacing: -0.02em; font-weight: 700; }
+.ldr-lobby h1 span { color: var(--dusty-rose); }
+.ldr-intro { max-width: 520px; margin: 0; color: var(--warm-gray); line-height: 1.6; }
+.ldr-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; width: 100%; margin-top: 0.75rem; }
+.ldr-card { padding: 1.75rem; display: flex; flex-direction: column; align-items: center; gap: 0.75rem; }
+.ldr-card h2 { margin: 0; font-size: 1.3rem; font-weight: 700; }
+.ldr-card p, .ldr-card label { margin: 0; font-size: 0.9rem; color: var(--warm-gray); line-height: 1.55; }
+.ldr-card button { margin-top: auto; }
+.ldr-card-icon {
+  width: 48px; height: 48px; border-radius: 14px; background: var(--soft-pink);
+  display: flex; align-items: center; justify-content: center;
+}
+.ldr-code-input { max-width: 220px; text-align: center; font-size: 1.3rem; font-weight: 700; letter-spacing: 0.25em; }
+.ldr-code { font-size: clamp(2rem, 8vw, 3rem); font-weight: 600; letter-spacing: 0.2em; margin-right: -0.2em; user-select: all; line-height: 1.2; }
+.ldr-invite { width: 100%; max-width: 480px; padding: 1.25rem; display: flex; flex-direction: column; align-items: center; gap: 0.75rem; }
+.ldr-invite-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; }
+.ldr-mic-choice { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.875rem; cursor: pointer; }
+.ldr-mic-choice input { accent-color: var(--dusty-rose); }
+.ldr-note { margin: 0; text-align: center; font-size: 0.8rem; color: var(--warm-gray); display: flex; align-items: center; justify-content: center; gap: 0.4rem; }
+.ldr-alert { background: #fdeaea; color: #8a3b3b; border: 1px solid #f3c9c9; border-radius: 12px; padding: 0.75rem 1rem; font-size: 0.875rem; max-width: 560px; }
+
+.ldr-status {
+  display: flex; align-items: center; justify-content: center; gap: 0.5rem;
+  padding: 0.25rem 1rem; font-size: 0.8rem; background: var(--light-pink); flex-shrink: 0;
+}
+.ldr-status.away { background: #fff1d6; }
+.ldr-status > svg, .ldr-status .btn-ghost { flex-shrink: 0; }
+.ldr-status .btn-ghost { padding: 0.25rem 0.6rem; font-size: 0.78rem; }
+
+.ldr-layout-step { max-width: 920px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; align-items: center; gap: 1.25rem; }
+.ldr-capture-grid { display: grid; grid-template-columns: 1fr 340px; gap: 1rem; max-width: 1250px; width: 100%; height: 100%; margin: 0 auto; }
+.ldr-capture-main { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.9rem; min-width: 0; }
+
+@media (max-width: 900px) {
+  .duo-stage-fit { width: 100%; }
+}
+@media (max-width: 640px) {
+  .ldr-cards { grid-template-columns: 1fr; }
+  .duo-controls .btn-icon { min-height: 36px; padding: 0.35rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .duo-flash { display: none; }
+}
+
+.backdrop-picker { display: flex; flex-direction: column; align-items: center; gap: 0.75rem; width: 100%; min-width: 0; }
+.backdrop-mode { display: flex; gap: 0.25rem; padding: 0.25rem; border-radius: 999px; background: var(--light-pink); }
+.backdrop-mode button {
+  display: inline-flex; align-items: center; gap: 0.35rem; min-height: 38px; padding: 0 0.9rem; white-space: nowrap;
+  border: none; border-radius: 999px; background: none; cursor: pointer;
+  font: 600 0.8rem 'DM Sans', sans-serif; color: var(--brown);
+}
+.backdrop-mode button.active { background: var(--white); box-shadow: 0 1px 5px rgba(81,65,59,0.18); }
+.backdrop-scenes { position: relative; display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 0.5rem; max-width: 100%; }
+.ldr-capture-main .backdrop-scenes { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; padding: 4px 4px 0.5rem; scrollbar-width: thin; }
+.backdrop-scenes button {
+  flex-shrink: 0;
+  width: 74px; padding: 0; border: none; background: none; cursor: pointer;
+  font: 500 0.68rem 'DM Sans', sans-serif; line-height: 1.25; color: var(--brown);
+}
+.backdrop-thumb { display: block; height: 44px; margin-bottom: 4px; border-radius: 10px; border: 1px solid rgba(81,65,59,0.15); }
+.backdrop-scenes button.active { font-weight: 700; }
+.backdrop-scenes button.active .backdrop-thumb { box-shadow: 0 0 0 2px var(--white), 0 0 0 4px var(--dusty-rose); }
+.light-row { display: grid; grid-template-columns: 56px 1fr 44px; align-items: center; gap: 0.75rem; font-size: 0.85rem; font-weight: 600; }
+.light-row span:last-child { text-align: right; }

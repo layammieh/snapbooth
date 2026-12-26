@@ -5,9 +5,10 @@ A Korean-style web photobooth studio. Capture, customize, and print your moments
 ## 🌸 Features
 
 - 📸 **Live Webcam Photobooth** with countdown timer
+- 💕 **LDR Booth** — invite a long-distance partner with a code, appear side by side, and take and decorate one strip together
 - 🎨 **12 Filters** + adjustable brightness, saturation, contrast, etc.
 - ✨ **Stickers & Text** overlays with drag/resize
-- 📐 **8 Photo Layouts** (strips, grids, single)
+- 📐 **6 Photo Layouts** (strips, grids, single)
 - 🖨️ **Custom Print Sizes** at up to 300 DPI
 - ☁️ **Cloudinary Cloud Storage** with signed uploads
 - 📱 **Fully Responsive** — desktop, tablet, mobile
@@ -51,6 +52,10 @@ A Korean-style web photobooth studio. Capture, customize, and print your moments
 4. Paste them into `backend/.env`
 
 > ⚠️ Never expose your API Secret in frontend code. The backend handles signatures securely.
+
+### LDR Booth
+
+Works without the backend. Partners are introduced by the free public PeerJS server, then video and photos go directly between their browsers (or through a relay when a network blocks that). To use your own servers, see the `VITE_PEER_*` and `VITE_ICE_SERVERS` settings in `frontend/.env.example`. The site must be served over HTTPS for the camera to work.
 
 ## 📁 Project Structure
 
