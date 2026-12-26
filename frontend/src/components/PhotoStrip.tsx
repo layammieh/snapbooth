@@ -1,11 +1,12 @@
-import React, { useRef } from 'react';
-import { Trash2, RotateCcw, X } from 'lucide-react';
-import { CapturedPhoto, FilterType, AdjustmentSettings, StickerItem } from '../types';
-import { buildCSSFilter } from '../utils/canvas';
+import React, { useLayoutEffect, useRef, useState } from 'react';
+import { Trash2, X } from 'lucide-react';
+import { CapturedPhoto, FilterType, AdjustmentSettings, StickerItem, LayoutType } from '../types';
+import { buildCSSFilter, isDarkBackground } from '../utils/canvas';
+import { getPreviewWidth, getStripGeometry } from '../utils/stripGeometry';
 
 interface PhotoStripProps {
   photos: CapturedPhoto[];
-  layout: string;
+  layout: LayoutType;
   background: string;
   borderWidth: number;
   borderColor: string;
@@ -23,6 +24,8 @@ interface PhotoStripProps {
   onEmptySlotClick?: (index: number) => void;
   selectedIndex?: number | null;
   readonly?: boolean;
+  /** Long-distance strip: every frame holds two people side by side */
+  duo?: boolean;
 }
 
 export function PhotoStrip({
@@ -45,26 +48,27 @@ export function PhotoStrip({
   onEmptySlotClick,
   selectedIndex,
   readonly = false,
+  duo = false,
 }: PhotoStripProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ id: string; startX: number; startY: number; origX: number; origY: number } | null>(null);
   const resizeRef = useRef<{ id: string; startY: number; origScale: number } | null>(null);
 
-  const getGridStyle = () => {
-    switch (layout) {
-      case '2h': return { gridTemplateColumns: '1fr 1fr' };
-      case '2v': return { gridTemplateColumns: '1fr' };
-      case '3strip': return { gridTemplateColumns: '1fr' };
-      case '4strip': return { gridTemplateColumns: '1fr' };
-      case '4grid': return { gridTemplateColumns: '1fr 1fr' };
-      case '6grid': return { gridTemplateColumns: '1fr 1fr' };
-      default: return { gridTemplateColumns: '1fr' };
-    }
-  };
+  // The strip shrinks on narrow screens; everything on it shrinks with it
+  const previewWidth = getPreviewWidth(layout);
+  const [width, setWidth] = useState(previewWidth);
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => setWidth(el.offsetWidth || previewWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [previewWidth]);
 
-  const count = {
-    single: 1, '2h': 2, '2v': 2, '3strip': 3, '4strip': 4, '4grid': 4, '6grid': 6, custom: 4,
-  }[layout] || 1;
+  const g = getStripGeometry(layout, width, borderWidth, duo);
+  const count = g.cols * g.rows;
 
   const today = new Date();
   const dateStr = today.toLocaleDateString('en-US', {
@@ -73,20 +77,7 @@ export function PhotoStrip({
     day: 'numeric',
   });
 
-  const isDarkBg = background.toLowerCase() === '#000000' || background.toLowerCase() === '#1a1a2e';
-
-  // Photo slot height based on layout
-  const getSlotHeight = () => {
-    switch (layout) {
-      case '4strip': return 98;
-      case '3strip': return 120;
-      case '2v': return 155;
-      case '6grid': return 95;
-      case '4grid': return 125;
-      case 'single': return 260;
-      default: return 115;
-    }
-  };
+  const isDarkBg = isDarkBackground(background);
 
   const handlePointerDown = (e: React.PointerEvent, sticker: StickerItem) => {
     if (readonly) return;
@@ -153,15 +144,17 @@ export function PhotoStrip({
       onClick={() => onSelectSticker?.(null)}
       style={{
         background,
-        border: borderWidth > 0 ? `${borderWidth}px solid ${borderColor}` : 'none',
         borderRadius: 8,
-        padding: '10px 10px 14px 10px',
+        padding: g.gap + g.border,
         display: 'flex',
         flexDirection: 'column',
         width: '100%',
-        maxWidth: layout === '4strip' || layout === '3strip' || layout === '2v' ? 220 : 300,
+        maxWidth: previewWidth,
+        height: g.height,
         margin: '0 auto',
-        boxShadow: 'var(--shadow-lg)',
+        // Drawn as a shadow, not a border, so sticker positions are measured
+        // from the strip's outer edge like they are in the export
+        boxShadow: `inset 0 0 0 ${g.border}px ${borderColor}, var(--shadow-lg)`,
         boxSizing: 'border-box',
         position: 'relative',
         userSelect: 'none',
@@ -171,8 +164,8 @@ export function PhotoStrip({
       <div
         style={{
           display: 'grid',
-          gap: 6,
-          ...getGridStyle(),
+          gap: g.gap,
+          gridTemplateColumns: `repeat(${g.cols}, 1fr)`,
         }}
       >
         {Array.from({ length: count }).map((_, i) => {
@@ -198,7 +191,8 @@ export function PhotoStrip({
               }}
               style={{
                 width: '100%',
-                height: getSlotHeight(),
+                height: g.cellH,
+                border: photo ? 'none' : undefined,
                 cursor: readonly ? 'default' : (!photo && onEmptySlotClick ? 'pointer' : (photo ? 'pointer' : 'default')),
                 outline: isSelected ? '2px solid var(--dusty-rose)' : 'none',
                 outlineOffset: 2,
@@ -218,7 +212,7 @@ export function PhotoStrip({
                       width: '100%',
                       height: '100%',
                       objectFit: 'cover',
-                      filter: buildCSSFilter(currentFilter, currentAdj),
+                      filter: buildCSSFilter(currentFilter, currentAdj, g.scale),
                       display: 'block',
                       pointerEvents: 'none',
                     }}
@@ -241,6 +235,7 @@ export function PhotoStrip({
                         zIndex: 2,
                       }}
                       className="remove-btn"
+                      aria-label={`Remove photo ${i + 1}`}
                     >
                       <Trash2 size={12} color="#e87c7c" />
                     </button>
@@ -295,11 +290,12 @@ export function PhotoStrip({
 
       {/* Photostrip Bottom Space: User Text + Small Date on Bottom Right */}
       <div style={{
-        paddingTop: 12,
-        paddingBottom: 4,
+        height: g.footerH,
+        paddingTop: g.footerH * 0.12,
+        paddingBottom: g.footerH * 0.08,
         display: 'flex',
         flexDirection: 'column',
-        gap: 6,
+        justifyContent: 'space-between',
         flexShrink: 0,
       }}>
         {/* Brand / editable text line */}
@@ -310,11 +306,11 @@ export function PhotoStrip({
                 style={{
                   fontFamily: "'Playfair Display', Georgia, serif",
                   fontWeight: 700,
-                  fontSize: '0.95rem',
+                  fontSize: g.textFont,
                   letterSpacing: '-0.02em',
                   color: isDarkBg ? '#FFFFFF' : 'var(--brown)',
                   textAlign: 'center',
-                  padding: '4px 6px',
+                  padding: '1px 6px',
                   display: 'inline-flex',
                   alignItems: 'center',
                   cursor: 'text',
@@ -340,12 +336,12 @@ export function PhotoStrip({
                 borderBottom: '1px dashed rgba(212,160,181,0.5)',
                 textAlign: 'center',
                 fontFamily: "'Playfair Display', Georgia, serif",
-                fontSize: '0.95rem',
+                fontSize: g.textFont,
                 fontWeight: 700,
                 letterSpacing: '-0.02em',
                 color: isDarkBg ? '#FFFFFF' : 'var(--brown)',
                 outline: 'none',
-                padding: '4px 6px',
+                padding: '1px 6px',
                 display: footerText.toLowerCase() === 'snapbooth' ? 'none' : 'block',
               }}
             />
@@ -354,7 +350,7 @@ export function PhotoStrip({
           <div style={{
             textAlign: 'center',
             fontFamily: "'Playfair Display', Georgia, serif",
-            fontSize: '0.95rem',
+            fontSize: g.textFont,
             fontWeight: 700,
             letterSpacing: '-0.02em',
             color: isDarkBg ? '#FFFFFF' : 'var(--brown)',
@@ -375,13 +371,12 @@ export function PhotoStrip({
         <div style={{
           display: 'flex',
           justifyContent: 'flex-end',
-          fontSize: '0.68rem',
+          fontSize: g.dateFont,
           fontWeight: 600,
           color: isDarkBg ? '#B5ABA7' : 'var(--warm-gray)',
           fontFamily: "'Playfair Display', Georgia, serif",
           letterSpacing: '0.02em',
           paddingRight: 4,
-          paddingTop: 2,
         }}>
           {dateStr}
         </div>
@@ -398,7 +393,7 @@ export function PhotoStrip({
               position: 'absolute',
               left: `${sticker.x}%`,
               top: `${sticker.y}%`,
-              transform: `translate(-50%, -50%) rotate(${sticker.rotation || 0}deg) scale(${sticker.scale || 1})`,
+              transform: `translate(-50%, -50%) rotate(${sticker.rotation || 0}deg) scale(${(sticker.scale || 1) * g.scale})`,
               cursor: 'move',
               zIndex: isSelected ? 30 : 20,
               padding: '2px 4px',
@@ -417,7 +412,6 @@ export function PhotoStrip({
                 fontSize: `${sticker.fontSize || 20}px`,
                 color: sticker.color || '#51413B',
                 fontWeight: 600,
-                textShadow: '0 1px 3px rgba(0,0,0,0.15)',
                 whiteSpace: 'nowrap',
                 pointerEvents: 'none',
               }}>
@@ -496,6 +490,7 @@ export function PhotoStrip({
 
       <style>{`
         .photo-slot:hover .remove-btn { opacity: 1 !important; }
+        @media (hover: none) { .remove-btn { opacity: 1 !important; } }
       `}</style>
     </div>
   );

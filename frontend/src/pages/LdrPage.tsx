@@ -1,0 +1,499 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import {
+  ArrowLeft, ArrowLeftRight, ArrowRight, Camera, FlipHorizontal2, LogOut, Mic, MicOff, RefreshCcw, Wifi, WifiOff,
+} from 'lucide-react';
+import { v4 as uuidv4 } from 'uuid';
+import { BoothHeader, BoothStep, CountdownOption } from '../components/BoothHeader';
+import { CustomizeStep } from '../components/CustomizeStep';
+import { DuoStage } from '../components/DuoStage';
+import { LayoutSelector } from '../components/LayoutSelector';
+import { InviteCard, LdrLobby } from '../components/LdrLobby';
+import { PhotoStrip } from '../components/PhotoStrip';
+import { SaveSheet } from '../components/SaveSheet';
+import { ToastContainer } from '../components/ToastContainer';
+import { useCamera, useCountdown } from '../hooks/useCamera';
+import { useEditor } from '../hooks/useEditor';
+import { useLdrRoom } from '../hooks/useLdrRoom';
+import { useSharedState } from '../hooks/useSharedState';
+import { useStripExport } from '../hooks/useStripExport';
+import { useToast } from '../hooks/useToast';
+import { buildCSSFilter } from '../utils/canvas';
+import { captureHalf, joinHalves } from '../utils/duoPhoto';
+import { CapturedPhoto, DEFAULT_ADJUSTMENTS, EditorHistoryEntry, getPhotoCountForLayout, LayoutType } from '../types';
+
+const PARTNER_PHOTO_TIMEOUT_MS = 20000;
+
+interface SharedBooth extends EditorHistoryEntry {
+  step: BoothStep;
+  countdown: CountdownOption;
+  hostOnLeft: boolean;
+  footerText: string;
+  layout: LayoutType;
+}
+
+type SharedPhoto = { id: string; dataUrl: string };
+
+type BoothMessage =
+  | { t: 'hello' }
+  | { t: 'sync'; shared: SharedBooth; photos: SharedPhoto[] }
+  | { t: 'patch'; patch: Partial<SharedBooth> }
+  | { t: 'mirror'; on: boolean }
+  | { t: 'ask-shoot' }
+  | { t: 'shoot'; id: string; seconds: number; hostOnLeft: boolean }
+  | { t: 'half'; id: string; dataUrl: string }
+  | { t: 'cancel'; id: string }
+  | { t: 'remove'; id: string }
+  | { t: 'clear' };
+
+interface Shot {
+  id: string;
+  hostOnLeft: boolean;
+  mine?: string;
+  theirs?: string;
+}
+
+const isPhoto = (value: unknown): value is string =>
+  typeof value === 'string' && value.startsWith('data:image/jpeg;base64,');
+
+export function LdrPage() {
+  const { code: invitedCode = '' } = useParams();
+  const navigate = useNavigate();
+  const { toasts, addToast, removeToast } = useToast();
+  const editor = useEditor();
+  const { addPhoto, setPhotos, removePhoto, applyExternal } = editor;
+
+  const [micWanted, setMicWanted] = useState(true);
+  const [micOn, setMicOn] = useState(true);
+  const camera = useCamera({ withAudio: micWanted });
+  const { count, startCountdown, cancelCountdown } = useCountdown();
+
+  const [step, setStep] = useState<BoothStep>('layout');
+  const [countdown, setCountdown] = useState<CountdownOption>(3);
+  const [hostOnLeft, setHostOnLeft] = useState(true);
+  const [footerText, setFooterText] = useState('Snapbooth');
+  const [partnerMirrored, setPartnerMirrored] = useState(true);
+  const [starting, setStarting] = useState(false);
+  const [synced, setSynced] = useState(false);
+  const [shooting, setShooting] = useState(false);
+  const [flashKey, setFlashKey] = useState<string | null>(null);
+
+  const shotRef = useRef<Shot | null>(null);
+  const shotTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const audioRef = useRef<HTMLAudioElement>(null);
+
+  const handleMessageRef = useRef<(message: BoothMessage) => void>(() => {});
+  const room = useLdrRoom<BoothMessage>(useCallback((m) => handleMessageRef.current(m), []));
+  const { status, role, send, remoteStream, replaceStream } = room;
+  const isHost = role === 'host';
+  const connected = status === 'connected';
+
+  const maxPhotos = getPhotoCountForLayout(editor.layout);
+  const photoCount = Math.min(editor.photos.length, maxPhotos);
+  const localOnLeft = isHost ? hostOnLeft : !hostOnLeft;
+  const { download, isExporting, previewImageUrl, closePreview } = useStripExport(editor, footerText, addToast, true);
+
+  // ── Shared booth state ────────────────────────────────────────────────
+  const { layout, filter, adjustments, stickers, background, borderWidth, borderColor } = editor;
+  const shared = useMemo<SharedBooth>(() => ({
+    step, countdown, hostOnLeft, footerText, layout, filter, adjustments, stickers, background, borderWidth, borderColor,
+  }), [step, countdown, hostOnLeft, footerText, layout, filter, adjustments, stickers, background, borderWidth, borderColor]);
+
+  const applyShared = useCallback((patch: Partial<SharedBooth>) => {
+    const { step: s, countdown: c, hostOnLeft: h, footerText: f, ...design } = patch;
+    if (s !== undefined) setStep(s);
+    if (c !== undefined) setCountdown(c);
+    if (h !== undefined) setHostOnLeft(h);
+    if (f !== undefined) setFooterText(f);
+    if (Object.keys(design).length > 0) applyExternal(design);
+  }, [applyExternal]);
+
+  const sendPatch = useCallback((patch: Partial<SharedBooth>) => send({ t: 'patch', patch }), [send]);
+  const { receive, takeSnapshot } = useSharedState(shared, {
+    active: connected && synced, isHost, sendPatch, apply: applyShared,
+  });
+
+  // ── Taking a photo together ───────────────────────────────────────────
+  const endShot = useCallback(() => {
+    clearTimeout(shotTimerRef.current);
+    cancelCountdown();
+    shotRef.current = null;
+    setShooting(false);
+  }, [cancelCountdown]);
+
+  const finishShot = async () => {
+    const shot = shotRef.current;
+    if (!shot?.mine || !shot.theirs) return;
+    clearTimeout(shotTimerRef.current);
+    shotRef.current = null;
+    const mineOnLeft = isHost ? shot.hostOnLeft : !shot.hostOnLeft;
+    try {
+      const photo = await (mineOnLeft ? joinHalves(shot.mine, shot.theirs) : joinHalves(shot.theirs, shot.mine));
+      addPhoto(photo, shot.id);
+      if (editor.photos.length + 1 >= maxPhotos) {
+        addToast(`All ${maxPhotos} photos taken! Time to decorate ✨`, 'success');
+        if (isHost) setTimeout(() => setStep('customize'), 900);
+      }
+    } catch {
+      addToast('That photo did not come through. Try again.', 'error');
+    }
+    setShooting(false);
+  };
+
+  const snap = () => {
+    const shot = shotRef.current;
+    if (!shot) return;
+    const half = camera.videoRef.current && captureHalf(camera.videoRef.current, camera.isMirrored);
+    if (!half) {
+      send({ t: 'cancel', id: shot.id });
+      endShot();
+      addToast('Your camera was not ready. Try again.', 'error');
+      return;
+    }
+    shot.mine = half;
+    setFlashKey(shot.id);
+    send({ t: 'half', id: shot.id, dataUrl: half });
+    shotTimerRef.current = setTimeout(() => {
+      endShot();
+      addToast("Your partner's photo did not arrive. Try again.", 'error');
+    }, PARTNER_PHOTO_TIMEOUT_MS);
+    void finishShot();
+  };
+  // The countdown outlives the render that started it
+  const snapRef = useRef(snap);
+  useEffect(() => { snapRef.current = snap; });
+
+  const beginShot = (shot: Shot, seconds: number) => {
+    shotRef.current = shot;
+    setShooting(true);
+    if (seconds > 0) startCountdown(seconds, () => snapRef.current());
+    else snap();
+  };
+
+  // The host starts every shot, so two people pressing at once take one photo
+  const shoot = () => {
+    if (!connected || !synced || shotRef.current || shooting || step !== 'capture' || photoCount >= maxPhotos) return;
+    if (!isHost) {
+      send({ t: 'ask-shoot' });
+      return;
+    }
+    const shot = { id: uuidv4(), hostOnLeft };
+    send({ t: 'shoot', ...shot, seconds: countdown });
+    beginShot(shot, countdown);
+  };
+
+  const cancelShot = () => {
+    if (shotRef.current) send({ t: 'cancel', id: shotRef.current.id });
+    endShot();
+  };
+
+  // ── Messages from the partner ─────────────────────────────────────────
+  const handleMessage = (message: BoothMessage) => {
+    switch (message.t) {
+      case 'hello':
+        if (!isHost) return;
+        send({
+          t: 'sync',
+          shared: takeSnapshot(),
+          photos: editor.photos.map(({ id, dataUrl }) => ({ id, dataUrl })),
+        });
+        send({ t: 'mirror', on: camera.isMirrored });
+        setSynced(true);
+        addToast('Your partner is here! 💕', 'success');
+        break;
+      case 'sync':
+        receive(message.shared);
+        setPhotos(message.photos.filter((p) => isPhoto(p.dataUrl)).map((p): CapturedPhoto => ({
+          id: p.id, dataUrl: p.dataUrl, capturedAt: new Date(), filter: 'original', adjustments: { ...DEFAULT_ADJUSTMENTS },
+        })));
+        setSynced(true);
+        addToast("You're in the booth together! 💕", 'success');
+        break;
+      case 'patch': receive(message.patch); break;
+      case 'mirror': setPartnerMirrored(message.on); break;
+      case 'ask-shoot': if (isHost) shoot(); break;
+      case 'shoot':
+        if (!isHost) beginShot({ id: message.id, hostOnLeft: message.hostOnLeft }, message.seconds);
+        break;
+      case 'half':
+        if (shotRef.current?.id === message.id && isPhoto(message.dataUrl)) {
+          shotRef.current.theirs = message.dataUrl;
+          void finishShot();
+        }
+        break;
+      case 'cancel':
+        if (shotRef.current?.id === message.id) {
+          endShot();
+          addToast('Photo cancelled', 'info');
+        }
+        break;
+      case 'remove': removePhoto(message.id); break;
+      case 'clear': setPhotos([]); break;
+    }
+  };
+  useEffect(() => { handleMessageRef.current = handleMessage; });
+
+  // ── Connection lifecycle ──────────────────────────────────────────────
+  useEffect(() => {
+    if (connected) {
+      if (role === 'guest') send({ t: 'hello' });
+    } else {
+      setSynced(false);
+      endShot();
+    }
+  }, [connected, role, send, endShot]);
+
+  useEffect(() => {
+    if (synced) send({ t: 'mirror', on: camera.isMirrored });
+  }, [synced, camera.isMirrored, send]);
+
+  useEffect(() => {
+    camera.stream?.getAudioTracks().forEach((t) => { t.enabled = micOn; });
+    if (camera.stream) replaceStream(camera.stream);
+  }, [camera.stream, micOn, replaceStream]);
+
+  useEffect(() => {
+    if (audioRef.current) audioRef.current.srcObject = remoteStream;
+  }, [remoteStream]);
+
+  const { stopStream } = camera;
+  useEffect(() => {
+    if (room.error) stopStream();
+  }, [room.error, stopStream]);
+
+  useEffect(() => () => clearTimeout(shotTimerRef.current), []);
+
+  // ── Actions ───────────────────────────────────────────────────────────
+  const openCamera = async (then: (stream: MediaStream) => void) => {
+    setStarting(true);
+    const stream = await camera.startCamera(null, 'user');
+    setStarting(false);
+    if (stream) then(stream);
+  };
+  const createBooth = () => openCamera(room.create);
+  const joinBooth = (code: string) => openCamera((stream) => room.join(code, stream));
+
+  const leave = () => {
+    if (editor.photos.length > 0 && !window.confirm("Leave the booth? Photos you haven't downloaded will be lost.")) return;
+    room.leave();
+    camera.stopStream();
+    editor.resetAll();
+    setFooterText('Snapbooth');
+    setHostOnLeft(true);
+    setStep('layout');
+    navigate('/ldr', { replace: true });
+  };
+
+  const clearPhotos = () => {
+    setPhotos([]);
+    send({ t: 'clear' });
+  };
+  const reset = () => {
+    editor.resetAll();
+    send({ t: 'clear' });
+    setFooterText('Snapbooth');
+    setStep('layout');
+  };
+  const deletePhoto = (id: string) => {
+    removePhoto(id);
+    send({ t: 'remove', id });
+  };
+
+  const switchCamera = () => {
+    if (/Android|iPhone|iPad|Mobi/.test(navigator.userAgent)) {
+      void camera.switchCamera();
+      return;
+    }
+    const i = camera.devices.findIndex((d) => d.deviceId === camera.selectedDeviceId);
+    void camera.selectDevice(camera.devices[(i + 1) % camera.devices.length].deviceId);
+  };
+
+  // ── Screens ───────────────────────────────────────────────────────────
+  const toastsAndSheet = (
+    <>
+      <ToastContainer toasts={toasts} onRemove={removeToast} />
+      {previewImageUrl && <SaveSheet imageUrl={previewImageUrl} onClose={closePreview} />}
+    </>
+  );
+
+  const everTogether = connected || status === 'partner-left' || editor.photos.length > 0;
+
+  if (!everTogether && status !== 'waiting') {
+    return (
+      <>
+        <LdrLobby
+          key={invitedCode}
+          initialCode={invitedCode}
+          busy={starting || status === 'connecting'}
+          error={room.error ?? camera.error}
+          micWanted={micWanted}
+          onMicWantedChange={setMicWanted}
+          onCreate={createBooth}
+          onJoin={joinBooth}
+        />
+        {toastsAndSheet}
+      </>
+    );
+  }
+
+  const hasMic = (camera.stream?.getAudioTracks().length ?? 0) > 0;
+  const stage = (
+    <DuoStage
+      localStream={camera.stream}
+      remoteStream={remoteStream}
+      localOnLeft={localOnLeft}
+      localMirrored={camera.isMirrored}
+      remoteMirrored={partnerMirrored}
+      localVideoRef={camera.videoRef}
+      filter={buildCSSFilter(filter, adjustments)}
+      count={count}
+      flashKey={flashKey}
+      placeholder={connected ? undefined : (
+        <>
+          <span className="animate-float" style={{ fontSize: '2rem' }}>💌</span>
+          <span>{status === 'waiting' ? 'Waiting for your partner…' : 'Your partner is away'}</span>
+        </>
+      )}
+    >
+      <div className="duo-controls">
+        {hasMic && (
+          <button className="btn-icon" onClick={() => setMicOn(!micOn)} aria-label={micOn ? 'Mute microphone' : 'Unmute microphone'} title={micOn ? 'Mute' : 'Unmute'}>
+            {micOn ? <Mic size={16} /> : <MicOff size={16} color="#e87c7c" />}
+          </button>
+        )}
+        <button className="btn-icon" onClick={camera.toggleMirror} aria-label="Mirror my camera" title="Mirror my camera">
+          <FlipHorizontal2 size={16} />
+        </button>
+        {camera.devices.length > 1 && (
+          <button className="btn-icon" onClick={switchCamera} disabled={shooting} aria-label="Switch camera" title="Switch camera">
+            <RefreshCcw size={16} />
+          </button>
+        )}
+        <button className="btn-icon" onClick={() => setHostOnLeft(!hostOnLeft)} disabled={shooting} aria-label="Swap sides" title="Swap sides">
+          <ArrowLeftRight size={16} />
+        </button>
+      </div>
+    </DuoStage>
+  );
+
+  if (status === 'waiting' && !everTogether) {
+    return (
+      <div className="ldr-waiting animate-fade-in">
+        <div className="duo-stage-fit">{stage}</div>
+        <InviteCard code={room.code} addToast={addToast} />
+        <button className="btn-ghost" onClick={leave}><ArrowLeft size={14} /> Close booth</button>
+        {toastsAndSheet}
+      </div>
+    );
+  }
+
+  return (
+    <div className="booth-workflow-container">
+      <audio ref={audioRef} autoPlay />
+      <BoothHeader
+        step={step}
+        onStepChange={setStep}
+        editor={editor}
+        countdown={countdown}
+        onCountdownChange={setCountdown}
+        onDownload={download}
+        isExporting={isExporting}
+        onReset={reset}
+        disabled={shooting}
+      />
+
+      <div className={`ldr-status${connected ? '' : ' away'}`} role="status">
+        {connected ? <Wifi size={14} /> : <WifiOff size={14} />}
+        <span>
+          {connected && 'Together in the booth. Anything you change, your partner sees too.'}
+          {!connected && isHost && <>Your partner left. They can come back with code <strong>{room.code}</strong>.</>}
+          {!connected && !isHost && (room.error ?? (status === 'connecting' ? 'Reconnecting…' : 'You lost touch with your partner.'))}
+        </span>
+        {!connected && !isHost && status !== 'connecting' && (
+          <button className="btn-ghost" onClick={() => joinBooth(room.code)} disabled={starting}><RefreshCcw size={13} /> Rejoin</button>
+        )}
+        <button className="btn-ghost" onClick={leave}><LogOut size={13} /> Leave</button>
+      </div>
+
+      <div className="booth-step-body" style={{ flex: 1, overflow: 'auto', padding: '1rem', display: 'flex', flexDirection: 'column' }}>
+        {step === 'layout' && (
+          <div className="ldr-layout-step">
+            <div className="duo-stage-small">{stage}</div>
+            <div className="card" style={{ width: '100%', padding: '1.25rem 1.5rem' }}>
+              <LayoutSelector active={layout} onChange={editor.setLayout} />
+            </div>
+            <button className="btn-primary" onClick={() => setStep('capture')} style={{ padding: '0.85rem 2.8rem', fontSize: '1rem' }}>
+              Continue to Camera ({maxPhotos} {maxPhotos === 1 ? 'Photo' : 'Photos'}) <ArrowRight size={18} />
+            </button>
+          </div>
+        )}
+
+        {step === 'capture' && (
+          <div className="booth-capture-grid ldr-capture-grid">
+            <div className="ldr-capture-main">
+              <div className="duo-stage-fit">{stage}</div>
+              {count !== null ? (
+                <button className="btn-secondary" onClick={cancelShot}>Cancel</button>
+              ) : (
+                <button
+                  className="btn-primary"
+                  onClick={shoot}
+                  disabled={!connected || !synced || !remoteStream || shooting || photoCount >= maxPhotos}
+                  style={{ padding: '0.9rem 2.5rem', fontSize: '1rem' }}
+                >
+                  <Camera size={20} />
+                  {photoCount >= maxPhotos ? 'All slots filled'
+                    : shooting ? 'Developing…'
+                    : !connected ? 'Waiting for your partner'
+                    : 'Take photo together'}
+                </button>
+              )}
+              <p className="ldr-note">Either of you can press it. The countdown runs on both screens.</p>
+            </div>
+
+            <div className="card booth-capture-sidebar" style={{ padding: '1rem', overflowY: 'auto' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.75rem', fontSize: '0.875rem', fontWeight: 600 }}>
+                <span>Your Photo Strip</span>
+                <span style={{ color: 'var(--dusty-rose)' }}>{photoCount} / {maxPhotos}</span>
+              </div>
+              <PhotoStrip
+                photos={editor.photos}
+                layout={layout}
+                background={background}
+                borderWidth={borderWidth}
+                borderColor={borderColor}
+                activeFilter={filter}
+                adjustments={adjustments}
+                footerText={footerText}
+                onRemovePhoto={shooting ? undefined : deletePhoto}
+                duo
+              />
+              {photoCount >= maxPhotos && (
+                <button className="btn-primary" onClick={() => setStep('customize')} style={{ width: '100%', justifyContent: 'center', marginTop: '1rem' }}>
+                  Proceed to Customize <ArrowRight size={16} />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {step === 'customize' && (
+          <CustomizeStep
+            editor={editor}
+            footerText={footerText}
+            onFooterTextChange={setFooterText}
+            onDownload={download}
+            isExporting={isExporting}
+            onRetake={() => { clearPhotos(); setStep('capture'); }}
+            onAddPhoto={() => setStep('capture')}
+            onRemovePhoto={deletePhoto}
+            duo
+          />
+        )}
+      </div>
+      {toastsAndSheet}
+    </div>
+  );
+}
+
+export default LdrPage;

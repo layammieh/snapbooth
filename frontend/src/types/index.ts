@@ -137,8 +137,8 @@ export interface EditorState {
   borderWidth: number;
   borderColor: string;
   printSettings: PrintSettings;
-  history: EditorHistoryEntry[];
-  historyIndex: number;
+  past: EditorHistoryStep[];
+  future: EditorHistoryStep[];
 }
 
 export interface EditorHistoryEntry {
@@ -148,6 +148,13 @@ export interface EditorHistoryEntry {
   background: string;
   borderWidth: number;
   borderColor: string;
+}
+
+// One undoable change: the values it replaced
+export interface EditorHistoryStep {
+  tag: string;
+  at: number;
+  design: Partial<EditorHistoryEntry>;
 }
 
 export const DEFAULT_ADJUSTMENTS: AdjustmentSettings = {

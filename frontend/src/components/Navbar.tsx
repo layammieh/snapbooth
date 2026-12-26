@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Camera, Menu, X } from 'lucide-react';
+import { Camera, Heart, Menu, X } from 'lucide-react';
 
 export function Navbar() {
   const [isOpen, setIsOpen] = useState(false);
@@ -65,6 +65,9 @@ export function Navbar() {
           >
             Home
           </Link>
+          <Link to="/ldr" className="btn-secondary" style={{ padding: '0.45rem 1.1rem', fontSize: '0.875rem', textDecoration: 'none' }}>
+            <Heart size={15} /> LDR Booth
+          </Link>
           <Link to="/booth">
             <button className="btn-primary" style={{ padding: '0.5rem 1.25rem', fontSize: '0.875rem' }}>
               <Camera size={15} /> Start Photobooth
@@ -106,6 +109,9 @@ export function Navbar() {
             }}
           >
             Home
+          </Link>
+          <Link to="/ldr" onClick={() => setIsOpen(false)} className="btn-secondary" style={{ justifyContent: 'center', textDecoration: 'none' }}>
+            <Heart size={16} /> LDR Booth
           </Link>
           <Link to="/booth" onClick={() => setIsOpen(false)}>
             <button className="btn-primary" style={{ width: '100%', justifyContent: 'center' }}>

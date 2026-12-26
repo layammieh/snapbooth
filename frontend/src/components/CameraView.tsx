@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, forwardRef } from 'react';
+import React, { useState, useEffect, forwardRef } from 'react';
 import { Camera, CameraOff, RefreshCcw, FlipHorizontal2, Loader } from 'lucide-react';
 import { useCamera, useCountdown } from '../hooks/useCamera';
 import { buildCSSFilter } from '../utils/canvas';
@@ -24,6 +24,9 @@ export const CameraView = forwardRef<
 ) {
   const camera = useCamera();
   const { count, startCountdown, cancelCountdown } = useCountdown();
+  const [liveStream, setLiveStream] = useState<MediaStream | null>(null);
+  // Permission comes before the first picture does
+  const ready = !!camera.stream && liveStream === camera.stream;
 
   useEffect(() => {
     camera.startCamera(null, 'user');
@@ -91,6 +94,7 @@ export const CameraView = forwardRef<
           >
             <video
               ref={camera.videoRef}
+              onLoadedData={() => setLiveStream(camera.stream)}
               autoPlay
               playsInline
               muted
@@ -164,11 +168,11 @@ export const CameraView = forwardRef<
           <button
             className="btn-primary animate-pulse-glow"
             onClick={handleCapture}
-            disabled={!camera.hasPermission || currentPhotoCount >= maxPhotos}
+            disabled={!ready || currentPhotoCount >= maxPhotos}
             style={{
               padding: '0.9rem 2.5rem',
               fontSize: '1rem',
-              opacity: (!camera.hasPermission || currentPhotoCount >= maxPhotos) ? 0.5 : 1,
+              opacity: (!ready || currentPhotoCount >= maxPhotos) ? 0.5 : 1,
             }}
           >
             <Camera size={20} />
